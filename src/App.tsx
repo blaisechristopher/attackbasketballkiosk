@@ -88,7 +88,10 @@ export default function App() {
   const [screen, setScreen] = useState<ScreenView>('portal');
   const [mode, setMode] = useState<CheckInMode>('mobile');
   const [kioskLocked, setKioskLocked] = useState(false);
-  const [pinPrompt, setPinPrompt] = useState<'kiosk' | 'exit-kiosk' | 'admin' | null>(null);
+  const [pinPrompt, setPinPrompt] = useState<
+    'kiosk' | 'exit-kiosk' | 'admin' | 'camera' | null
+  >(null);
+  const [cameraSelectUnlocked, setCameraSelectUnlocked] = useState(false);
   const [storageHydrated, setStorageHydrated] = useState(false);
 
   const [settings, setSettings] = useState<KioskSettings>(DEFAULT_SETTINGS);
@@ -684,6 +687,7 @@ export default function App() {
 
   const handleKioskUnlocked = () => {
     setPinPrompt(null);
+    setCameraSelectUnlocked(false);
     setKioskLocked(true);
     void saveEncryptedStorage(ENCRYPTED_STORAGE_KEYS.kioskLock, { locked: true });
     setMode('kiosk');
@@ -696,6 +700,7 @@ export default function App() {
 
   const handleKioskExited = () => {
     setPinPrompt(null);
+    setCameraSelectUnlocked(false);
     setKioskLocked(false);
     removeEncryptedStorage(ENCRYPTED_STORAGE_KEYS.kioskLock);
     setScreen('portal');
@@ -708,7 +713,17 @@ export default function App() {
 
   const handleAdminUnlocked = () => {
     setPinPrompt(null);
+    setCameraSelectUnlocked(false);
     setScreen('admin');
+  };
+
+  const handleRequestUnlockCamera = () => {
+    setPinPrompt('camera');
+  };
+
+  const handleCameraUnlocked = () => {
+    setPinPrompt(null);
+    setCameraSelectUnlocked(true);
   };
 
   const handleCompleteCheckIn = async (params: {
@@ -995,6 +1010,9 @@ export default function App() {
           onClearPendingQuickConfirmation={() => setPendingQuickConfirmation(null)}
           onUpdateSettings={handleUpdateSettings}
           onCompleteCheckIn={handleCompleteCheckIn}
+          cameraSelectUnlocked={cameraSelectUnlocked}
+          onRequestUnlockCamera={handleRequestUnlockCamera}
+          onLockCamera={() => setCameraSelectUnlocked(false)}
           onForgetSavedMember={() => setSavedMobileMember(null)}
           onRequestAdminSettings={handleRequestAdminSettings}
           onRequestExitKiosk={handleRequestExitKiosk}
@@ -1074,6 +1092,19 @@ export default function App() {
         accentVariant="royal"
         onVerify={(pin) => verifyAdminPin(pin, authCredentials)}
         onSuccess={handleAdminUnlocked}
+        onClose={() => setPinPrompt(null)}
+        errorMessage="Incorrect Admin PIN. Please try again."
+      />
+
+      {/* Camera Selector PIN Prompt */}
+      <PinPromptModal
+        isOpen={pinPrompt === 'camera'}
+        title="Camera Selection PIN"
+        description="Enter the 5-digit Admin PIN to switch cameras."
+        submitLabel="Unlock Camera"
+        accentVariant="royal"
+        onVerify={(pin) => verifyAdminPin(pin, authCredentials)}
+        onSuccess={handleCameraUnlocked}
         onClose={() => setPinPrompt(null)}
         errorMessage="Incorrect Admin PIN. Please try again."
       />

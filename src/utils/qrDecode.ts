@@ -264,10 +264,10 @@ export function decodeRgbaBestEffort(
 ): { text: string; engine: 'jsqr' | 'zxing' } | null {
   if (width < 48 || height < 48) return null;
   const mode: QrDecodeMode = options?.mode ?? 'live';
-  const minSide = mode === 'live' ? 52 : 32;
-  const minZxingSpan = mode === 'live' ? 44 : 28;
+  const minSide = mode === 'live' ? 36 : 28;
+  const minZxingSpan = mode === 'live' ? 34 : 24;
 
-  // 1. Direct jsQR with strict quad geometry validation
+  // 1. Direct jsQR with quad geometry validation
   const directJsQr = decodeRgbaWithJsQr(rgba, width, height, minSide);
   if (directJsQr) return { text: directJsQr, engine: 'jsqr' };
 

@@ -4,11 +4,10 @@ import {
   CameraOff,
   CheckCircle2,
   Flashlight,
-  ImagePlus,
+  Lock,
   RefreshCw,
   SwitchCamera,
   VideoOff,
-  ZoomIn,
 } from 'lucide-react';
 import { CAMERA_FACING_OPTIONS, CameraFacing } from '../utils/checkinLogic';
 import {
@@ -34,7 +33,6 @@ interface ExtendedTrackCapabilities extends MediaTrackCapabilities {
   focusMode?: string[];
   exposureMode?: string[];
   whiteBalanceMode?: string[];
-  zoom?: { min: number; max: number; step?: number };
 }
 
 interface ExtendedTrackConstraintSet extends MediaTrackConstraintSet {
@@ -42,7 +40,6 @@ interface ExtendedTrackConstraintSet extends MediaTrackConstraintSet {
   focusMode?: string;
   exposureMode?: string;
   whiteBalanceMode?: string;
-  zoom?: number;
 }
 
 interface LiveQrScannerProps {
@@ -50,6 +47,9 @@ interface LiveQrScannerProps {
   paused: boolean;
   cameraFacing: CameraFacing;
   mirrorCamera: boolean;
+  cameraSelectUnlocked: boolean;
+  onRequestUnlockCamera: () => void;
+  onLockCamera: () => void;
   onChangeCameraFacing: (facing: CameraFacing) => void;
   onQrDetected: (decodedText: string) => void;
 }
@@ -83,7 +83,7 @@ function classifyCameraError(err: unknown): CameraErrorInfo {
     return {
       title: 'Camera Access Blocked',
       detail:
-        'Allow camera permissions in your browser settings, tap Scan Photo, or use the member keypad.',
+        'Allow camera permissions in your browser settings or use the member keypad.',
     };
   }
 
@@ -96,7 +96,7 @@ function classifyCameraError(err: unknown): CameraErrorInfo {
     return {
       title: 'Camera Unavailable',
       detail:
-        'No usable camera was detected on this device. Switch cameras above, upload a QR photo, or use the keypad.',
+        'No usable camera was detected on this device. Retry below or use the member keypad.',
     };
   }
 
@@ -111,7 +111,7 @@ function classifyCameraError(err: unknown): CameraErrorInfo {
   return {
     title: 'Camera Unavailable',
     detail:
-      'Unable to start the live camera feed. Retry below, upload a QR photo, or use the member keypad.',
+      'Unable to start the live camera feed. Retry below or use the member keypad.',
   };
 }
 
@@ -224,29 +224,27 @@ export function LiveQrScanner({
   paused,
   cameraFacing,
   mirrorCamera,
+  cameraSelectUnlocked,
+  onRequestUnlockCamera,
+  onLockCamera,
   onChangeCameraFacing,
   onQrDetected,
 }: LiveQrScannerProps) {
   const [status, setStatus] = useState<ScannerStatus>(enabled ? 'starting' : 'disabled');
   const [errorInfo, setErrorInfo] = useState<CameraErrorInfo | null>(null);
-  const [photoScanMessage, setPhotoScanMessage] = useState('');
   const [lastDetectedLabel, setLastDetectedLabel] = useState('');
+  const [confirmingFlash, setConfirmingFlash] = useState(false);
   const [videoSizeLabel, setVideoSizeLabel] = useState('');
   const [cameras, setCameras] = useState<CameraDeviceOption[]>([]);
   const [selectedDeviceId, setSelectedDeviceId] = useState('');
   const [torchSupported, setTorchSupported] = useState(false);
   const [torchEnabled, setTorchEnabled] = useState(false);
-  const [zoomRange, setZoomRange] = useState<{ min: number; max: number; step: number } | null>(
-    null
-  );
-  const [zoomValue, setZoomValue] = useState(1);
   const [retryToken, setRetryToken] = useState(0);
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const fullCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const cropCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const runIdRef = useRef(0);
   const lastEmitRef = useRef<{ value: string; at: number } | null>(null);
   const consensusRef = useRef<{
@@ -258,6 +256,7 @@ export function LiveQrScanner({
   } | null>(null);
   const liveReadyAtRef = useRef(0);
   const detectedFlashTimerRef = useRef<number | null>(null);
+  const confirmFlashTimerRef = useRef<number | null>(null);
   const onQrDetectedRef = useRef(onQrDetected);
   onQrDetectedRef.current = onQrDetected;
 
@@ -266,8 +265,9 @@ export function LiveQrScanner({
     if (!paused) {
       lastEmitRef.current = null;
       consensusRef.current = null;
-      liveReadyAtRef.current = Date.now() + 450;
+      liveReadyAtRef.current = Date.now() + 350;
       setLastDetectedLabel('');
+      setConfirmingFlash(false);
     }
   }, [paused]);
 
@@ -294,8 +294,8 @@ export function LiveQrScanner({
 
   /**
    * Prevents textured backgrounds (rugs, carpet, jerseys) from triggering random
-   * single-frame false positives by requiring either 3 matching frames from the
-   * same engine or 2 different engines agreeing within 1.2s.
+   * single-frame false positives by requiring 2 matching detections across separate
+   * video frames (or 2 different engines agreeing) within 2.5s.
    */
   const registerLiveDetection = useCallback(
     (rawValue: string, engine: QrDecodeEngine): boolean => {
@@ -305,7 +305,7 @@ export function LiveQrScanner({
       if (now < liveReadyAtRef.current) return false;
 
       const cur = consensusRef.current;
-      if (!cur || cur.value !== cleaned || now - cur.firstAt > 1200) {
+      if (!cur || cur.value !== cleaned || now - cur.firstAt > 2500) {
         consensusRef.current = {
           value: cleaned,
           hits: 1,
@@ -313,11 +313,18 @@ export function LiveQrScanner({
           firstAt: now,
           lastAt: now,
         };
+        setConfirmingFlash(true);
+        if (confirmFlashTimerRef.current) {
+          window.clearTimeout(confirmFlashTimerRef.current);
+        }
+        confirmFlashTimerRef.current = window.setTimeout(() => {
+          setConfirmingFlash(false);
+        }, 700);
         return false;
       }
 
-      // Avoid double-counting within the same instant from overlapping calls
-      if (now - cur.lastAt < 40 && cur.engines.has(engine)) {
+      // Require distinct frames when the same engine repeats
+      if (now - cur.lastAt < 50 && cur.engines.has(engine)) {
         return false;
       }
 
@@ -325,8 +332,9 @@ export function LiveQrScanner({
       cur.engines.add(engine);
       cur.lastAt = now;
 
-      if (cur.engines.size >= 2 || cur.hits >= 3) {
+      if (cur.engines.size >= 2 || cur.hits >= 2) {
         consensusRef.current = null;
+        setConfirmingFlash(false);
         emitQr(cleaned);
         return true;
       }
@@ -339,6 +347,9 @@ export function LiveQrScanner({
     return () => {
       if (detectedFlashTimerRef.current) {
         window.clearTimeout(detectedFlashTimerRef.current);
+      }
+      if (confirmFlashTimerRef.current) {
+        window.clearTimeout(confirmFlashTimerRef.current);
       }
     };
   }, []);
@@ -361,7 +372,6 @@ export function LiveQrScanner({
     }
     setTorchSupported(false);
     setTorchEnabled(false);
-    setZoomRange(null);
     setVideoSizeLabel('');
   }, []);
 
@@ -395,20 +405,11 @@ export function LiveQrScanner({
     }
   };
 
-  const handleZoomChange = async (nextZoom: number) => {
-    setZoomValue(nextZoom);
-    const track = streamRef.current?.getVideoTracks()[0];
-    if (!track || !zoomRange) return;
-    try {
-      await track.applyConstraints({
-        advanced: [{ zoom: nextZoom } as ExtendedTrackConstraintSet],
-      });
-    } catch {
-      // Ignore if device refuses zoom update
-    }
-  };
-
   const handleFlipCamera = () => {
+    if (!cameraSelectUnlocked) {
+      onRequestUnlockCamera();
+      return;
+    }
     if (cameras.length >= 2) {
       const activeIdx = cameras.findIndex((c) => c.deviceId === selectedDeviceId);
       const next = cameras[(activeIdx + 1) % cameras.length];
@@ -422,91 +423,16 @@ export function LiveQrScanner({
   };
 
   const handleCameraSelectChange = (value: string) => {
+    if (!cameraSelectUnlocked) {
+      onRequestUnlockCamera();
+      return;
+    }
     if (value === 'facing:environment' || value === 'facing:user') {
       setSelectedDeviceId('');
       onChangeCameraFacing(value === 'facing:user' ? 'user' : 'environment');
       return;
     }
     setSelectedDeviceId(value);
-  };
-
-  const handlePhotoSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    setPhotoScanMessage('');
-
-    const objectUrl = URL.createObjectURL(file);
-    try {
-      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-        const el = new Image();
-        el.onload = () => resolve(el);
-        el.onerror = () => reject(new Error('Could not read image.'));
-        el.src = objectUrl;
-      });
-
-      const maxDim = 1400;
-      const scale = Math.min(1, maxDim / Math.max(img.naturalWidth, img.naturalHeight));
-      const width = Math.max(1, Math.round(img.naturalWidth * scale));
-      const height = Math.max(1, Math.round(img.naturalHeight * scale));
-
-      const canvas = document.createElement('canvas');
-      canvas.width = width;
-      canvas.height = height;
-      const ctx = canvas.getContext('2d', { willReadFrequently: true });
-      if (!ctx) return;
-      ctx.drawImage(img, 0, 0, width, height);
-
-      const detector = await createNativeQrDetector();
-      if (detector) {
-        try {
-          const hits = await withTimeout(detector.detect(canvas), 1200);
-          const raw = hits[0]?.rawValue?.trim();
-          if (raw) {
-            emitQr(raw);
-            return;
-          }
-        } catch {
-          // Fall through to bundled decoders
-        }
-      }
-
-      const fullData = ctx.getImageData(0, 0, width, height);
-      const hit = decodeRgbaBestEffort(fullData.data, width, height, {
-        mode: 'photo',
-        tryAdaptive: true,
-        tryZxing: true,
-      });
-      if (hit) {
-        emitQr(hit.text);
-        return;
-      }
-
-      // Also try a tight center crop in case the QR is small in the photo
-      const cropSide = Math.round(Math.min(width, height) * 0.65);
-      if (cropSide >= 64) {
-        const sx = Math.round((width - cropSide) / 2);
-        const sy = Math.round((height - cropSide) / 2);
-        const cropped = ctx.getImageData(sx, sy, cropSide, cropSide);
-        const cropHit = decodeRgbaBestEffort(cropped.data, cropSide, cropSide, {
-          mode: 'photo',
-          tryAdaptive: true,
-          tryZxing: true,
-        });
-        if (cropHit) {
-          emitQr(cropHit.text);
-          return;
-        }
-      }
-
-      setPhotoScanMessage(
-        'No QR code found in that image. Try getting closer or enter the member number.'
-      );
-    } catch {
-      setPhotoScanMessage('Could not scan that photo. Try again or use the keypad.');
-    } finally {
-      URL.revokeObjectURL(objectUrl);
-    }
   };
 
   useEffect(() => {
@@ -528,6 +454,7 @@ export function LiveQrScanner({
     let loopTimer: number | null = null;
     let frameIndex = 0;
     let detectingNative = false;
+    let stickyMode: 'full' | 'crop' | null = null;
 
     const scheduleNext = (delayMs: number) => {
       if (cancelled || currentRun !== runIdRef.current) return;
@@ -548,7 +475,7 @@ export function LiveQrScanner({
       const vh = video.videoHeight;
       frameIndex += 1;
 
-      // 1. Hardware-accelerated BarcodeDetector with timeout & bounding-box guard
+      // 1. Hardware-accelerated BarcodeDetector (Chrome/Android) with timeout & box guard
       if (nativeDetector && !detectingNative) {
         detectingNative = true;
         withTimeout(nativeDetector.detect(video), 1000)
@@ -560,7 +487,7 @@ export function LiveQrScanner({
             if (!raw) return;
             if (
               first.boundingBox &&
-              !isValidQrBox(first.boundingBox.width, first.boundingBox.height, 48, 2.3)
+              !isValidQrBox(first.boundingBox.width, first.boundingBox.height, 36, 2.4)
             ) {
               return;
             }
@@ -574,19 +501,17 @@ export function LiveQrScanner({
           });
       }
 
-      // 2. Strict live dual-engine pass (jsQR every frame + ZXing HybridBinarizer, NO adaptive noise pass)
+      // 2. Fast iPad-friendly dual-engine pass (jsQR every frame + ZXing every 2nd frame, NO adaptive noise pass)
       try {
-        const passMode = frameIndex % 3; // 0: full frame, 1: 62% crop, 2: 45% tight crop
-        const tryZxing = frameIndex % 2 === 0;
+        const useCrop = stickyMode ? stickyMode === 'crop' : frameIndex % 2 === 1;
+        const tryZxing = Boolean(stickyMode) || frameIndex % 2 === 0;
 
-        if (passMode !== 0) {
-          // Alternating center crops stay sharp without choking phone CPUs
-          const cropRatio = passMode === 1 ? 0.62 : 0.45;
-          const cropCap = passMode === 1 ? 640 : 560;
-          const cropSide = Math.round(Math.min(vw, vh) * cropRatio);
+        if (useCrop) {
+          // Wide 75% center crop keeps close & slightly off-center QRs inside view
+          const cropSide = Math.round(Math.min(vw, vh) * 0.75);
           const sx = Math.round((vw - cropSide) / 2);
           const sy = Math.round((vh - cropSide) / 2);
-          const targetSize = Math.min(cropCap, cropSide);
+          const targetSize = Math.min(560, cropSide);
 
           if (!cropCanvasRef.current) {
             cropCanvasRef.current = document.createElement('canvas');
@@ -605,14 +530,16 @@ export function LiveQrScanner({
               tryAdaptive: false,
               tryZxing,
             });
-            if (hit && registerLiveDetection(hit.text, hit.engine)) {
-              scheduleNext(180);
+            if (hit) {
+              const confirmed = registerLiveDetection(hit.text, hit.engine);
+              stickyMode = confirmed ? null : 'crop';
+              scheduleNext(confirmed ? 220 : 65);
               return;
             }
           }
         } else {
-          // Full frame up to 840px wide so even off-center or large QR passes stay sharp
-          const maxWidth = 840;
+          // Full frame capped at 720px for fast Safari/iPadOS decoding
+          const maxWidth = 720;
           const scale = Math.min(1, maxWidth / vw);
           const tw = Math.max(1, Math.round(vw * scale));
           const th = Math.max(1, Math.round(vh * scale));
@@ -634,23 +561,25 @@ export function LiveQrScanner({
               tryAdaptive: false,
               tryZxing,
             });
-            if (hit && registerLiveDetection(hit.text, hit.engine)) {
-              scheduleNext(180);
+            if (hit) {
+              const confirmed = registerLiveDetection(hit.text, hit.engine);
+              stickyMode = confirmed ? null : 'full';
+              scheduleNext(confirmed ? 220 : 65);
               return;
             }
           }
         }
+        stickyMode = null;
       } catch {
-        // Keep scanning loop alive across unexpected frame read errors
+        stickyMode = null;
       }
 
-      scheduleNext(85);
+      scheduleNext(75);
     };
 
     const startCamera = async () => {
       setStatus('starting');
       setErrorInfo(null);
-      setPhotoScanMessage('');
       stopStream();
 
       if (cancelled || currentRun !== runIdRef.current) return;
@@ -687,12 +616,6 @@ export function LiveQrScanner({
           if (caps.torch) {
             setTorchSupported(true);
           }
-          if (caps.zoom && caps.zoom.max > caps.zoom.min) {
-            const step = caps.zoom.step && caps.zoom.step > 0 ? caps.zoom.step : 0.1;
-            const initialZoom = Math.min(caps.zoom.max, Math.max(caps.zoom.min, 1));
-            setZoomRange({ min: caps.zoom.min, max: caps.zoom.max, step });
-            setZoomValue(initialZoom);
-          }
 
           const tuning: ExtendedTrackConstraintSet = {};
           if (Array.isArray(caps.focusMode) && caps.focusMode.includes('continuous')) {
@@ -726,7 +649,9 @@ export function LiveQrScanner({
 
       video.srcObject = stream;
       video.setAttribute('playsinline', 'true');
+      video.playsInline = true;
       video.muted = true;
+      video.autoplay = true;
 
       try {
         await video.play();
@@ -744,15 +669,15 @@ export function LiveQrScanner({
         return;
       }
 
-      if (video.videoWidth > 0 && video.videoHeight > 0) {
-        setVideoSizeLabel(`${video.videoWidth}×${video.videoHeight}`);
-      } else {
-        video.onloadedmetadata = () => {
-          if (!cancelled && currentRun === runIdRef.current && video.videoWidth > 0) {
-            setVideoSizeLabel(`${video.videoWidth}×${video.videoHeight}`);
-          }
-        };
-      }
+      const updateSizeLabel = () => {
+        if (!cancelled && currentRun === runIdRef.current && video.videoWidth > 0) {
+          setVideoSizeLabel(`${video.videoWidth}×${video.videoHeight}`);
+        }
+      };
+      updateSizeLabel();
+      video.onloadedmetadata = updateSizeLabel;
+      video.onloadeddata = updateSizeLabel;
+      video.onresize = updateSizeLabel;
 
       nativeDetector = await createNativeQrDetector();
       if (!cancelled && currentRun === runIdRef.current) {
@@ -796,7 +721,7 @@ export function LiveQrScanner({
             QR Code Scanner
           </h2>
 
-          {/* Camera Switcher + Torch */}
+          {/* Camera Switcher (Admin PIN Protected) + Torch */}
           <div className="flex items-center gap-2 shrink-0">
             {torchSupported && status === 'active' && (
               <button
@@ -814,52 +739,77 @@ export function LiveQrScanner({
               </button>
             )}
 
-            {status === 'active' && (
+            {cameraSelectUnlocked ? (
+              <>
+                {status === 'active' && (
+                  <button
+                    type="button"
+                    onClick={handleFlipCamera}
+                    aria-label="Switch camera"
+                    title="Switch camera"
+                    className="min-w-[40px] min-h-[40px] px-2.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 inline-flex items-center justify-center transition-colors"
+                  >
+                    <SwitchCamera className="w-4 h-4" aria-hidden="true" />
+                  </button>
+                )}
+
+                <label htmlFor="camera-facing-select" className="sr-only">
+                  Select camera
+                </label>
+                <div className="relative flex items-center">
+                  <Camera
+                    className="w-4 h-4 text-[#173B8F] absolute left-3 pointer-events-none"
+                    aria-hidden="true"
+                  />
+                  <select
+                    id="camera-facing-select"
+                    value={selectValue}
+                    disabled={!enabled}
+                    onChange={(e) => handleCameraSelectChange(e.target.value)}
+                    className="min-h-[40px] max-w-[180px] pl-9 pr-7 py-1.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 disabled:opacity-50 text-xs sm:text-sm font-medium text-slate-700 focus:outline-none focus:border-[#173B8F] transition-colors truncate"
+                  >
+                    {cameras.length > 0
+                      ? cameras.map((cam) => (
+                          <option key={cam.deviceId} value={cam.deviceId}>
+                            {cam.label}
+                          </option>
+                        ))
+                      : CAMERA_FACING_OPTIONS.map((opt) => (
+                          <option key={opt.id} value={`facing:${opt.id}`}>
+                            {opt.label}
+                          </option>
+                        ))}
+                    {cameras.length > 0 && (
+                      <>
+                        <option value="facing:environment">Auto: Rear Camera</option>
+                        <option value="facing:user">Auto: Front Camera</option>
+                      </>
+                    )}
+                  </select>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={onLockCamera}
+                  aria-label="Lock camera selector"
+                  title="Lock camera selector"
+                  className="min-w-[40px] min-h-[40px] px-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-600 inline-flex items-center justify-center transition-colors"
+                >
+                  <Lock className="w-4 h-4" aria-hidden="true" />
+                </button>
+              </>
+            ) : (
               <button
                 type="button"
-                onClick={handleFlipCamera}
-                aria-label="Switch camera"
-                title="Switch camera"
-                className="min-w-[40px] min-h-[40px] px-2.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 inline-flex items-center justify-center transition-colors"
+                disabled={!enabled}
+                onClick={onRequestUnlockCamera}
+                aria-label="Unlock camera selector"
+                className="min-h-[40px] px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 disabled:opacity-50 text-xs sm:text-sm font-medium text-slate-700 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
               >
-                <SwitchCamera className="w-4 h-4" aria-hidden="true" />
+                <Lock className="w-3.5 h-3.5 text-slate-500 shrink-0" aria-hidden="true" />
+                <span>Select Camera</span>
               </button>
             )}
-
-            <label htmlFor="camera-facing-select" className="sr-only">
-              Select camera
-            </label>
-            <div className="relative flex items-center">
-              <Camera
-                className="w-4 h-4 text-[#173B8F] absolute left-3 pointer-events-none"
-                aria-hidden="true"
-              />
-              <select
-                id="camera-facing-select"
-                value={selectValue}
-                disabled={!enabled}
-                onChange={(e) => handleCameraSelectChange(e.target.value)}
-                className="min-h-[40px] max-w-[200px] pl-9 pr-7 py-1.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 disabled:opacity-50 text-xs sm:text-sm font-medium text-slate-700 focus:outline-none focus:border-[#173B8F] transition-colors truncate"
-              >
-                {cameras.length > 0
-                  ? cameras.map((cam) => (
-                      <option key={cam.deviceId} value={cam.deviceId}>
-                        {cam.label}
-                      </option>
-                    ))
-                  : CAMERA_FACING_OPTIONS.map((opt) => (
-                      <option key={opt.id} value={`facing:${opt.id}`}>
-                        {opt.label}
-                      </option>
-                    ))}
-                {cameras.length > 0 && (
-                  <>
-                    <option value="facing:environment">Auto: Rear Camera</option>
-                    <option value="facing:user">Auto: Front Camera</option>
-                  </>
-                )}
-              </select>
-            </div>
           </div>
         </div>
 
@@ -884,22 +834,38 @@ export function LiveQrScanner({
               <div className="w-[68%] max-w-[280px] aspect-square relative">
                 <span
                   className={`absolute top-0 left-0 w-8 h-8 border-t-4 border-l-4 rounded-tl-lg transition-colors ${
-                    isDetectedFlash ? 'border-emerald-400' : 'border-[#F26522]'
+                    isDetectedFlash
+                      ? 'border-emerald-400'
+                      : confirmingFlash
+                        ? 'border-amber-300'
+                        : 'border-[#F26522]'
                   }`}
                 />
                 <span
                   className={`absolute top-0 right-0 w-8 h-8 border-t-4 border-r-4 rounded-tr-lg transition-colors ${
-                    isDetectedFlash ? 'border-emerald-400' : 'border-[#F26522]'
+                    isDetectedFlash
+                      ? 'border-emerald-400'
+                      : confirmingFlash
+                        ? 'border-amber-300'
+                        : 'border-[#F26522]'
                   }`}
                 />
                 <span
                   className={`absolute bottom-0 left-0 w-8 h-8 border-b-4 border-l-4 rounded-bl-lg transition-colors ${
-                    isDetectedFlash ? 'border-emerald-400' : 'border-[#F26522]'
+                    isDetectedFlash
+                      ? 'border-emerald-400'
+                      : confirmingFlash
+                        ? 'border-amber-300'
+                        : 'border-[#F26522]'
                   }`}
                 />
                 <span
                   className={`absolute bottom-0 right-0 w-8 h-8 border-b-4 border-r-4 rounded-br-lg transition-colors ${
-                    isDetectedFlash ? 'border-emerald-400' : 'border-[#F26522]'
+                    isDetectedFlash
+                      ? 'border-emerald-400'
+                      : confirmingFlash
+                        ? 'border-amber-300'
+                        : 'border-[#F26522]'
                   }`}
                 />
                 {!isDetectedFlash && (
@@ -915,6 +881,13 @@ export function LiveQrScanner({
                   <div className="px-3.5 py-1.5 rounded-lg bg-emerald-600/95 text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-lg">
                     <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
                     <span className="font-mono">Detected: {lastDetectedLabel}</span>
+                  </div>
+                </div>
+              )}
+              {!isDetectedFlash && confirmingFlash && (
+                <div className="absolute bottom-3 inset-x-0 flex justify-center px-3">
+                  <div className="px-3 py-1 rounded-lg bg-amber-500/90 text-slate-950 text-xs font-semibold shadow-lg">
+                    Hold steady...
                   </div>
                 </div>
               )}
@@ -979,32 +952,9 @@ export function LiveQrScanner({
             </div>
           )}
         </div>
-
-        {/* Zoom slider when device camera supports hardware/digital zoom */}
-        {status === 'active' && zoomRange && (
-          <div className="mt-3 flex items-center gap-3 text-xs text-slate-600">
-            <ZoomIn className="w-4 h-4 text-[#173B8F] shrink-0" aria-hidden="true" />
-            <label htmlFor="qr-camera-zoom" className="font-medium shrink-0">
-              Zoom
-            </label>
-            <input
-              id="qr-camera-zoom"
-              type="range"
-              min={zoomRange.min}
-              max={Math.min(zoomRange.max, 4)}
-              step={zoomRange.step}
-              value={zoomValue}
-              onChange={(e) => void handleZoomChange(Number(e.target.value))}
-              className="flex-1 accent-[#173B8F]"
-            />
-            <span className="font-mono tabular-nums w-9 text-right">
-              {zoomValue.toFixed(1)}×
-            </span>
-          </div>
-        )}
       </div>
 
-      {/* Scanner Status Footer + Photo Fallback */}
+      {/* Scanner Status Footer */}
       <div className="mt-4 space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm text-slate-600">
           <span>
@@ -1014,31 +964,20 @@ export function LiveQrScanner({
                 ? 'Camera scanner disabled by admin'
                 : status === 'starting'
                   ? 'Connecting to camera...'
-                  : 'Use manual keypad, retry, or scan a photo'}
+                  : 'Use manual keypad or retry camera'}
           </span>
-
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept="image/*"
-            onChange={(e) => void handlePhotoSelected(e)}
-            className="sr-only"
-          />
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            className="min-h-[36px] px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
-          >
-            <ImagePlus className="w-3.5 h-3.5 text-[#173B8F]" aria-hidden="true" />
-            <span>Scan Photo</span>
-          </button>
         </div>
 
-        {photoScanMessage && (
-          <p role="alert" className="text-xs font-medium text-red-600">
-            {photoScanMessage}
-          </p>
-        )}
+        {status === 'active' &&
+          (cameraFacing === 'user' ||
+            cameras
+              .find((c) => c.deviceId === selectedDeviceId)
+              ?.label.toLowerCase()
+              .includes('front')) && (
+            <p className="text-xs font-medium text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
+              Front camera has fixed focus on most iPads/phones. Unlock camera selection above to switch to Rear Camera, or hold the QR about 1.5–2 ft away.
+            </p>
+          )}
       </div>
     </section>
   );

@@ -44,6 +44,9 @@ interface CheckInScreenProps {
     memberName?: string;
     method: CheckInMethod;
   }) => Promise<CompleteCheckInResult> | CompleteCheckInResult;
+  cameraSelectUnlocked: boolean;
+  onRequestUnlockCamera: () => void;
+  onLockCamera: () => void;
   onForgetSavedMember: () => void;
   onRequestAdminSettings: () => void;
   onRequestExitKiosk: () => void;
@@ -58,6 +61,9 @@ export function CheckInScreen({
   onClearPendingQuickConfirmation,
   onUpdateSettings,
   onCompleteCheckIn,
+  cameraSelectUnlocked,
+  onRequestUnlockCamera,
+  onLockCamera,
   onForgetSavedMember,
   onRequestAdminSettings,
   onRequestExitKiosk,
@@ -361,6 +367,9 @@ export function CheckInScreen({
                   paused={Boolean(confirmation)}
                   cameraFacing={settings.cameraFacing}
                   mirrorCamera={settings.mirrorCamera}
+                  cameraSelectUnlocked={cameraSelectUnlocked}
+                  onRequestUnlockCamera={onRequestUnlockCamera}
+                  onLockCamera={onLockCamera}
                   onChangeCameraFacing={handleCameraFacingChange}
                   onQrDetected={(text) => void handleQrDetected(text)}
                 />
