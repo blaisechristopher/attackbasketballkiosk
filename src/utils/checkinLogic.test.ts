@@ -170,6 +170,14 @@ test('extractMemberCodeFromQrText parses plain, prefixed, JSON, and URL QR paylo
     memberCode: '4410',
     rawText: 'https://attackbball.com/checkin?code=4410',
   });
+  assert.deepEqual(extractMemberCodeFromQrText('Attack Basketball\n#2088'), {
+    memberCode: '2088',
+    rawText: 'Attack Basketball\n#2088',
+  });
+  assert.equal(extractMemberCodeFromQrText('https://example.com'), null);
+  assert.equal(extractMemberCodeFromQrText('!@#10$42%*'), null);
+  assert.equal(extractMemberCodeFromQrText('a1 b2 c3'), null);
+  assert.equal(extractMemberCodeFromQrText('1042\u0007'), null);
   assert.equal(extractMemberCodeFromQrText('   '), null);
 });
 

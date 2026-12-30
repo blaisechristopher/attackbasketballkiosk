@@ -107,7 +107,7 @@ export function CheckInScreen({
 
   useEffect(() => {
     if (!qrError) return;
-    const timeout = window.setTimeout(() => setQrError(''), 4000);
+    const timeout = window.setTimeout(() => setQrError(''), 5500);
     return () => window.clearTimeout(timeout);
   }, [qrError]);
 
@@ -195,7 +195,12 @@ export function CheckInScreen({
     async (decodedText: string) => {
       if (mode !== 'kiosk' || confirmation || submittingRef.current) return;
       const extracted = extractMemberCodeFromQrText(decodedText);
-      if (!extracted) return;
+      if (!extracted) {
+        setQrError(
+          `Scanned QR ("${decodedText.trim().slice(0, 24)}") is not a valid member code.`
+        );
+        return;
+      }
 
       submittingRef.current = true;
       setIsSubmitting(true);
@@ -207,7 +212,7 @@ export function CheckInScreen({
         if (!attempt.ok) {
           const now = Date.now();
           const prev = lastRejectedQrRef.current;
-          if (!prev || prev.code !== extracted.memberCode || now - prev.at > 2500) {
+          if (!prev || prev.code !== extracted.memberCode || now - prev.at > 1500) {
             lastRejectedQrRef.current = { code: extracted.memberCode, at: now };
             setQrError(attempt.error);
           }

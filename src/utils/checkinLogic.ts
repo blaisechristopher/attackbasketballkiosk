@@ -350,7 +350,9 @@ export function extractMemberCodeFromQrText(decodedText: string): {
   rawText: string;
 } | null {
   const rawText = decodedText.trim();
-  if (!rawText) return null;
+  if (!rawText || /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\uFFFD]/.test(rawText)) {
+    return null;
+  }
 
   // 1. JSON payload: {"memberId":"2189"} / {"code":"2189"} / {"memberCode":"2189"}
   if (rawText.startsWith('{') && rawText.endsWith('}')) {
@@ -382,26 +384,38 @@ export function extractMemberCodeFromQrText(decodedText: string): {
         if (cleaned) return { memberCode: cleaned, rawText };
       }
       const lastSegment = url.pathname.split('/').filter(Boolean).pop();
-      if (lastSegment) {
+      if (lastSegment && /\d/.test(lastSegment)) {
         const cleaned = sanitizeMemberCode(lastSegment);
         if (cleaned) return { memberCode: cleaned, rawText };
       }
     } catch {
-      // Fall through
+      // Malformed URL
     }
+    return null;
   }
 
   // 3. Prefixed text like "PASS #1042" or "MEMBER:2189"
-  const prefixedMatch = rawText.match(/(?:pass|member|id|code)\s*[#:=\-]?\s*([a-z0-9-]{3,12})/i);
-  if (prefixedMatch?.[1]) {
+  const prefixedMatch = rawText.match(
+    /\b(?:pass|member|id|code)\b\s*[#:=\-]?\s*([a-z0-9-]{3,12})\b/i
+  );
+  if (prefixedMatch?.[1] && /\d/.test(prefixedMatch[1])) {
     const cleaned = sanitizeMemberCode(prefixedMatch[1]);
     if (cleaned) return { memberCode: cleaned, rawText };
   }
 
-  // 4. Direct alphanumeric code
-  const direct = sanitizeMemberCode(rawText);
-  if (direct) {
-    return { memberCode: direct, rawText };
+  // 3b. Standalone hashtag code in multi-line text like "Attack Basketball\n#1042"
+  const hashMatch = rawText.match(/(?:^|\s)#([a-z0-9-]{3,12})\b/i);
+  if (hashMatch?.[1] && /\d/.test(hashMatch[1])) {
+    const cleaned = sanitizeMemberCode(hashMatch[1]);
+    if (cleaned) return { memberCode: cleaned, rawText };
+  }
+
+  // 4. Direct alphanumeric code only (never strip punctuation soup into fake codes)
+  if (/^#?[A-Za-z0-9-]{3,12}$/.test(rawText)) {
+    const direct = sanitizeMemberCode(rawText);
+    if (direct.length >= 3) {
+      return { memberCode: direct, rawText };
+    }
   }
 
   return null;
