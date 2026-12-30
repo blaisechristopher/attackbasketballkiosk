@@ -967,17 +967,6 @@ export function LiveQrScanner({
                   : 'Use manual keypad or retry camera'}
           </span>
         </div>
-
-        {status === 'active' &&
-          (cameraFacing === 'user' ||
-            cameras
-              .find((c) => c.deviceId === selectedDeviceId)
-              ?.label.toLowerCase()
-              .includes('front')) && (
-            <p className="text-xs font-medium text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
-              Front camera has fixed focus on most iPads/phones. Unlock camera selection above to switch to Rear Camera, or hold the QR about 1.5–2 ft away.
-            </p>
-          )}
       </div>
     </section>
   );
